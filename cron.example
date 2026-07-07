@@ -1,0 +1,2 @@
+# 每小时 25 分钟抓取一次，按实际项目目录和虚拟环境路径修改。
+25 * * * * cd /path/to/aqi_station_live && /path/to/aqi_station_live/.venv/bin/python aqi_station_live.py --output-dir /path/to/aqi_station_live/data --log-file logs/aqi_station_live.log
