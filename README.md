@@ -8,6 +8,8 @@
 2. 补充源：`http://pc.weathercn.com/air/rank?partner=&p_source=&p_type=jump&areatype=&order=0#855`，用于补总站覆盖不到的城市/站点。
 3. 降级：如果总站整体异常，会只用气象网补充清单输出一份当前小时文件。
 
+CNEMC 主源正常时，如果 weathercn 补充源不可用或页面结构变化，程序会记录告警并继续输出 CNEMC 数据；该文件不会包含本次未能补到的 weathercn 站点。CNEMC 主源整体异常时仍需 weathercn 可用才能生成降级文件。
+
 输出列固定为：
 
 ```text
