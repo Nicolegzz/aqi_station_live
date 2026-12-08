@@ -137,13 +137,28 @@ def setup_logging(log_file: str = "") -> None:
 
 
 def request_text(
-    url: str, *, timeout: int, retries: int, verify: bool = True, headers: Optional[Dict[str, str]] = None
+    url: str,
+    *,
+    timeout: int,
+    retries: int,
+    verify: bool = True,
+    headers: Optional[Dict[str, str]] = None,
+    response_meta: Optional[Dict[str, str]] = None,
 ) -> str:
     last_error: Optional[Exception] = None
     for attempt in range(1, retries + 1):
         try:
             response = requests.get(url, headers=headers or CNEMC_HEADERS, timeout=timeout, verify=verify)
             response.encoding = response.encoding or response.apparent_encoding or "utf-8"
+            if response_meta is not None:
+                response_meta.clear()
+                response_meta.update(
+                    {
+                        "status_code": str(response.status_code),
+                        "url": response.url,
+                        "content_type": response.headers.get("Content-Type", ""),
+                    }
+                )
             if response.status_code == 200 and response.text:
                 return response.text
             last_error = RuntimeError(f"HTTP {response.status_code}, body={response.text[:120]!r}")
@@ -281,27 +296,46 @@ def normalize_cnemc_station(config: CityConfig, item: Dict[str, Any]) -> Dict[st
 
 
 def fetch_weathercn_rank(*, timeout: int, retries: int) -> List[WeatherRankEntry]:
-    html = request_text(WEATHERCN_RANK_URL, timeout=timeout, retries=retries, verify=True, headers=WEATHERCN_HEADERS)
+    response_meta: Dict[str, str] = {}
+    html = request_text(
+        WEATHERCN_RANK_URL,
+        timeout=timeout,
+        retries=retries,
+        verify=True,
+        headers=WEATHERCN_HEADERS,
+        response_meta=response_meta,
+    )
     tree = etree.HTML(html)
     entries: List[WeatherRankEntry] = []
-    for row in tree.xpath('//*[@id="air-trend"]/table/tbody//tr'):
-        texts = [clean_text(text) for text in row.xpath(".//text()") if clean_text(text)]
-        hrefs = [clean_text(href) for href in row.xpath(".//a/@href") if clean_text(href)]
-        if len(texts) < 5 or not hrefs:
-            continue
-        air_id_match = re.search(r"/air/([^/?#]+)/?", hrefs[0])
-        entries.append(
-            WeatherRankEntry(
-                city_name=texts[1],
-                province=texts[2],
-                quality=texts[3],
-                aqi=texts[4],
-                href=hrefs[0],
-                air_id=air_id_match.group(1) if air_id_match else texts[1],
+    if tree is not None:
+        for row in tree.xpath('//*[@id="air-trend"]/table/tbody//tr'):
+            texts = [clean_text(text) for text in row.xpath(".//text()") if clean_text(text)]
+            hrefs = [clean_text(href) for href in row.xpath(".//a/@href") if clean_text(href)]
+            if len(texts) < 5 or not hrefs:
+                continue
+            air_id_match = re.search(r"/air/([^/?#]+)/?", hrefs[0])
+            entries.append(
+                WeatherRankEntry(
+                    city_name=texts[1],
+                    province=texts[2],
+                    quality=texts[3],
+                    aqi=texts[4],
+                    href=hrefs[0],
+                    air_id=air_id_match.group(1) if air_id_match else texts[1],
+                )
             )
-        )
     if not entries:
-        raise RuntimeError("weathercn rank page parsed zero rows")
+        title = ""
+        if tree is not None:
+            title = clean_text(" ".join(tree.xpath("//title//text()")))
+        body_prefix = re.sub(r"\s+", " ", html).strip()[:240]
+        raise RuntimeError(
+            "weathercn rank page parsed zero rows; "
+            f"status={response_meta.get('status_code', 'unknown')}, "
+            f"url={response_meta.get('url', WEATHERCN_RANK_URL)}, "
+            f"content_type={response_meta.get('content_type', 'unknown')!r}, "
+            f"title={title!r}, body_prefix={body_prefix!r}"
+        )
     return entries
 
 
@@ -483,15 +517,19 @@ def run_once(args: argparse.Namespace) -> Path:
         output_rows = list(cnemc_rows)
         if supplement_targets:
             covered_city_names = [row.get("_area", "") for row in cnemc_rows]
-            supplement_rows = build_weathercn_rows(
-                supplement_targets,
-                covered_city_names=covered_city_names,
-                datatime=datatime,
-                timeout=args.timeout,
-                retries=args.retries,
-                workers=args.supplement_workers,
-                force=args.force_supplement,
-            )
+            try:
+                supplement_rows = build_weathercn_rows(
+                    supplement_targets,
+                    covered_city_names=covered_city_names,
+                    datatime=datatime,
+                    timeout=args.timeout,
+                    retries=args.retries,
+                    workers=args.supplement_workers,
+                    force=args.force_supplement,
+                )
+            except Exception as exc:  # noqa: BLE001
+                supplement_rows = []
+                logger.warning(f"weathercn supplement failed; continuing with CNEMC rows only: {exc}")
             output_rows.extend(supplement_rows)
             logger.info(f"weathercn supplement rows={len(supplement_rows)}")
     else:
